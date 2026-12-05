@@ -351,6 +351,7 @@
           <button id="btnJump100F" type="button" class="py-1.5 rounded-lg bg-slate-800 border border-rose-500/40 text-rose-200 hover:bg-slate-700 cursor-pointer">🧪 100F 용</button>
         </div>
         </div>
+        <button id="btnOpenReport" type="button" class="col-span-2 p-3 rounded-xl bg-amber-950/70 border border-amber-400/50 text-amber-200 hover:bg-amber-900 transition cursor-pointer">🐞 버그 신고 · 건의 (F1)</button>
         <button id="btnOpenAccount" type="button" class="col-span-2 p-3 rounded-xl bg-cyan-950/80 border border-cyan-400/50 text-cyan-200 hover:bg-cyan-900 transition cursor-pointer">👤 계정 · 클라우드 저장</button>
       </div>
       <div class="pt-2 border-t border-slate-800 text-[10px] text-slate-400 text-center leading-relaxed">⌨️ <b class="text-slate-200">단축키:</b> Space(전투/정지) · D(리롤) · F(잠금) · Q/W/E/R(스펠) · 1~3(배속) · ESC(닫기)</div>
@@ -463,6 +464,30 @@
       <div class="flex flex-col gap-2">
         <button id="btnGateLogin" type="button" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white font-black text-sm shadow-lg hover:brightness-110 active:scale-95 transition cursor-pointer">🚀 로그인 및 이어하기</button>
         <button id="btnGateGuest" type="button" class="w-full py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs hover:bg-slate-700 transition cursor-pointer">👤 게스트로 바로 체험 (이 브라우저에만 저장)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="reportModal" class="fixed inset-0 z-[90] hidden items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md">
+    <div class="w-full max-w-lg rounded-2xl bg-slate-900 border border-amber-400/50 p-5 flex flex-col gap-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <div class="text-base font-black text-amber-300">🐞 개발자에게 신고 · 건의 <span class="text-[11px] text-slate-400 font-bold">(F1)</span></div>
+        <button id="btnReportClose" type="button" class="text-slate-400 hover:text-white text-xl leading-none cursor-pointer">✕</button>
+      </div>
+      <div class="text-[11px] text-slate-400">지금 게임 상황(층·편성·최근 오류)이 자동으로 함께 전송됩니다. 개인정보는 적지 마세요.</div>
+      <div>
+        <div class="text-[11px] font-bold text-slate-300 mb-1">무엇이?</div>
+        <div id="reportCats" class="flex flex-wrap gap-1.5"></div>
+      </div>
+      <div>
+        <div class="text-[11px] font-bold text-slate-300 mb-1">어떻게? <span class="text-slate-500 font-normal">(건의는 생략 가능)</span></div>
+        <div id="reportKinds" class="flex flex-wrap gap-1.5"></div>
+      </div>
+      <textarea id="reportMemo" maxlength="1000" rows="4" class="w-full rounded-xl bg-slate-950 border border-slate-700 p-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400" placeholder="무슨 일이 있었는지, 또는 바라는 점을 적어 주세요."></textarea>
+      <div id="reportStatus" class="text-xs text-slate-300 min-h-[1rem] whitespace-pre-line"></div>
+      <div class="grid grid-cols-2 gap-2 text-sm font-black">
+        <button id="btnReportCancel" type="button" class="py-2.5 rounded-xl bg-slate-700 hover:brightness-110 text-white cursor-pointer">닫기</button>
+        <button id="btnReportSend" type="button" class="py-2.5 rounded-xl bg-amber-500 hover:brightness-110 text-slate-950 cursor-pointer">📨 보내기</button>
       </div>
     </div>
   </div>
@@ -10509,6 +10534,295 @@
         saveRunState(true);
         setTimeout(fitArenaBox, 50);
       });
+
+      // ===================== 오류 기록 · F1 신고 =====================
+      // 표: crashes(자동 오류), reports(F1 신고). 게임은 넣기만 하고 읽기는 대시보드에서만.
+      // 못 보낸 기록은 localStorage 대기줄에 모았다가 재전송 (최대 200개)
+      const AE_GAME_VERSION = '0.2.0';
+      const AE_LOG_OUTBOX_KEY = 'ae_log_outbox';
+      const AE_LIVE_KEY = 'ae_live_sessions';
+      function aeRandId(n) {
+        const a = new Uint8Array(n); (window.crypto || {}).getRandomValues ? crypto.getRandomValues(a) : a.forEach((_, i) => a[i] = Math.random() * 256);
+        return Array.from(a, b => b.toString(16).padStart(2, '0')).join('').slice(0, n);
+      }
+      const aeClientId = (() => {
+        try { let id = localStorage.getItem('ae_client_id'); if (!id) { id = aeRandId(16); localStorage.setItem('ae_client_id', id); } return id; }
+        catch (e) { return aeRandId(16); }
+      })();
+      const AE_SESSION_ID = aeRandId(12);
+      const AE_SESSION_START = Date.now();
+      const aeSafe = (f, d = null) => { try { const v = f(); return v === undefined ? d : v; } catch (e) { return d; } };
+
+      // ---- 프레임 감시 (별도 가벼운 루프)
+      const aePerf = { last: 0, secStart: 0, secFrames: 0, fps: 60, hist: [], wasHidden: false, lastFreezeAt: -1e9, lastDropAt: -1e9, lastLowAt: -1e9, longTasks: 0, longMax: 0 };
+      function aePerfTick(ts) {
+        const p = aePerf;
+        try {
+          const visible = document.visibilityState === 'visible';
+          if (p.last && visible && !p.wasHidden) {
+            const gap = ts - p.last;
+            if (gap > 2000 && ts - p.lastFreezeAt > 30000) {
+              p.lastFreezeAt = ts;
+              aeLogCrash('FREEZE', `화면이 ${(gap / 1000).toFixed(1)}초 멈춤`, { gapMs: Math.round(gap) });
+            }
+          }
+          if (p.wasHidden || !p.secStart) { p.secStart = ts; p.secFrames = 0; }
+          p.wasHidden = false;
+          p.last = ts;
+          p.secFrames++;
+          if (ts - p.secStart >= 1000) {
+            p.fps = p.secFrames * 1000 / (ts - p.secStart);
+            p.secStart = ts; p.secFrames = 0;
+            p.hist.push(p.fps); if (p.hist.length > 20) p.hist.shift();
+            if (visible && document.hasFocus()) aeCheckFps(ts);
+          }
+        } catch (e) {}
+        requestAnimationFrame(aePerfTick);
+      }
+      function aeAvg(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0; }
+      function aeCheckFps(ts) {
+        const h = aePerf.hist;
+        if (h.length >= 9) {
+          const now = aeAvg(h.slice(-3)), before = aeAvg(h.slice(-9, -3));
+          if (now < 25 && before >= 45 && ts - aePerf.lastDropAt > 60000) {
+            aePerf.lastDropAt = ts;
+            aeLogCrash('FPS_DROP', `급격한 프레임 저하 ${Math.round(before)} → ${Math.round(now)} fps`, {});
+          }
+        }
+        if (h.length >= 10 && h.slice(-10).every(f => f < 20) && ts - aePerf.lastLowAt > 300000) {
+          aePerf.lastLowAt = ts;
+          aeLogCrash('FPS_LOW', `10초 이상 저프레임 (평균 ${Math.round(aeAvg(h.slice(-10)))} fps)`, {});
+        }
+      }
+      document.addEventListener('visibilitychange', () => { aePerf.wasHidden = true; aeBeat(); });
+      try {
+        if (window.PerformanceObserver && (PerformanceObserver.supportedEntryTypes || []).includes('longtask')) {
+          new PerformanceObserver(list => { list.getEntries().forEach(en => { aePerf.longTasks++; aePerf.longMax = Math.max(aePerf.longMax, Math.round(en.duration)); }); }).observe({ type: 'longtask', buffered: true });
+        }
+      } catch (e) {}
+
+      // ---- 상황 정보
+      function aeOpenModalId() {
+        const ms = [...document.querySelectorAll('.fixed[id$="Modal"]')].filter(m => !m.classList.contains('hidden') && m.id !== 'reportModal');
+        return ms.length ? ms[ms.length - 1].id : '';
+      }
+      function aeStateName() {
+        return [aeSafe(() => phase, '?'), aeSafe(() => expeditionActive, false) ? 'run' : 'village', aeOpenModalId()].filter(Boolean).join('/');
+      }
+      function aeContext(extra) {
+        return Object.assign({
+          v: AE_GAME_VERSION,
+          nick: aeSafe(() => activeAccount.nickname, ''),
+          floor: aeSafe(() => round), phase: aeSafe(() => phase), run: aeSafe(() => expeditionActive),
+          gold: aeSafe(() => gold), lives: aeSafe(() => lives), speed: aeSafe(() => speedMult),
+          units: aeSafe(() => battleUnits.length), alive: aeSafe(() => battleUnits.filter(u => u.hp > 0).length),
+          proj: aeSafe(() => projectiles.length), parts: aeSafe(() => particles.length), zones: aeSafe(() => zones.length), texts: aeSafe(() => floatTexts.length),
+          fps: Math.round(aePerf.fps), fpsHist: aePerf.hist.slice(-10).map(Math.round),
+          longTasks: aePerf.longTasks, longMaxMs: aePerf.longMax,
+          mem: aeSafe(() => performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB' : null),
+          screen: `${innerWidth}x${innerHeight}@${devicePixelRatio || 1}`,
+          ua: (navigator.userAgent || '').slice(0, 180),
+          modal: aeOpenModalId(),
+          uptimeSec: Math.round((Date.now() - AE_SESSION_START) / 1000),
+          log: aeSafe(() => [...document.getElementById('uiBattleLog').children].slice(0, 6).map(d => d.textContent.slice(0, 120)), [])
+        }, extra || {});
+      }
+      function aeSnapshot() {
+        const unit = u => u && ({ uid: u.uid, c: u.classId, star: u.star, lv: u.lv, col: u.col, row: u.row,
+          items: (u.items || []).map(i => (i && (i.id || i.key)) || i), ult: u.ultItem && (u.ultItem.id || u.ultItem) });
+        const snap = {
+          floor: aeSafe(() => round), gold: aeSafe(() => gold), lives: aeSafe(() => lives), rewardMult: aeSafe(() => rewardMult),
+          roster: aeSafe(() => roster.map(unit), []), bench: aeSafe(() => bench.map(unit), []),
+          bag: aeSafe(() => itemBag.map(i => (i && (i.id || i.key)) || i), []),
+          augments: aeSafe(() => [...activeAugments], []),
+          weather: aeSafe(() => currentWeather && (currentWeather.id || currentWeather.name)),
+          quest: aeSafe(() => currentQuest && currentQuest.desc),
+          meta: aeSafe(() => ({ bestFloor: meta.bestFloor, difficulty: meta.difficulty, clears: meta.clears, crystals: meta.crystals }), {})
+        };
+        const str = JSON.stringify(snap);
+        return str.length < 150000 ? snap : { truncated: true, floor: snap.floor, roster: snap.roster };
+      }
+
+      // ---- 자동 오류 기록 (같은 오류는 60초 동안 묶음)
+      const aeCrashSeen = new Map();
+      let aeCrashSent = 0;
+      const aeRecentErrors = [];
+      function aeLogCrash(code, message, extra) {
+        try {
+          const msg = String(message || '').slice(0, 2000);
+          const sig = code + '|' + msg.slice(0, 140);
+          aeRecentErrors.push(`${code}: ${msg.slice(0, 100)}`); if (aeRecentErrors.length > 8) aeRecentErrors.shift();
+          const now = Date.now();
+          const seen = aeCrashSeen.get(sig);
+          if (seen && now - seen.at < 60000) {
+            seen.pending++;
+            // 60초 안에 반복된 횟수는 묶음 끝에 1줄로 보냄
+            if (!seen.timer) seen.timer = setTimeout(() => {
+              seen.timer = null;
+              if (seen.pending > 0 && aeCrashSent < 80) {
+                aeCrashSent++;
+                aeEnqueue('crashes', { client_id: aeClientId, session_id: AE_SESSION_ID, game_version: AE_GAME_VERSION, code, message: msg + ' (반복)', repeat_count: seen.pending, context: aeContext(extra) });
+                seen.pending = 0;
+              }
+            }, Math.max(1000, 60000 - (now - seen.at)));
+            return;
+          }
+          const repeat = 1 + (seen ? seen.pending : 0);
+          aeCrashSeen.set(sig, { at: now, pending: 0, timer: null });
+          if (aeCrashSent >= 80) return; // 한 접속당 최대 80건
+          aeCrashSent++;
+          aeEnqueue('crashes', { client_id: aeClientId, session_id: AE_SESSION_ID, game_version: AE_GAME_VERSION, code, message: msg, repeat_count: repeat, context: aeContext(extra) });
+        } catch (e) {}
+      }
+      window.addEventListener('error', (e) => {
+        if (e && e.target && e.target !== window && (e.target.src || e.target.href)) {
+          aeLogCrash('RES_LOAD', '불러오기 실패: ' + String(e.target.src || e.target.href).slice(0, 300), {});
+          return;
+        }
+        const where = e && e.filename ? ` @${String(e.filename).split('/').pop()}:${e.lineno}:${e.colno}` : '';
+        aeLogCrash('JS_ERROR', ((e && e.message) || '알 수 없는 오류') + where, { stack: String((e && e.error && e.error.stack) || '').slice(0, 1500) });
+      }, true);
+      window.addEventListener('unhandledrejection', (e) => {
+        const r = e && e.reason;
+        aeLogCrash('PROMISE', String((r && (r.message || r)) || '알 수 없는 비동기 오류').slice(0, 500), { stack: String((r && r.stack) || '').slice(0, 1500) });
+      });
+
+      // ---- 튕김(비정상 종료) 감지: 접속마다 5초 심장박동, 정상 종료 때 지움 → 남아 있으면 튕긴 것
+      function aeReadLive() { try { return JSON.parse(localStorage.getItem(AE_LIVE_KEY) || '{}') || {}; } catch (e) { return {}; } }
+      function aeBeat() {
+        try {
+          const all = aeReadLive();
+          all[AE_SESSION_ID] = { start: AE_SESSION_START, beat: Date.now(), visible: document.visibilityState === 'visible',
+            floor: aeSafe(() => round), phase: aeSafe(() => phase), fps: Math.round(aePerf.fps), modal: aeOpenModalId(),
+            mem: aeSafe(() => performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null) };
+          localStorage.setItem(AE_LIVE_KEY, JSON.stringify(all));
+        } catch (e) {}
+      }
+      function aeCheckPrevSessions() {
+        const all = aeReadLive();
+        const now = Date.now();
+        Object.keys(all).forEach(sid => {
+          const p = all[sid];
+          if (sid === AE_SESSION_ID || !p || now - p.beat < 15000) return; // 다른 탭이 살아 있으면 건드리지 않음
+          if (p.visible && now - p.beat < 24 * 3600 * 1000) {
+            aeLogCrash('ABNORMAL_EXIT', `이전 접속이 정상 종료되지 않음 (${Math.round((p.beat - p.start) / 1000)}초 플레이, ${p.floor}층 ${p.phase})`, { prev: p });
+          }
+          delete all[sid];
+        });
+        try { localStorage.setItem(AE_LIVE_KEY, JSON.stringify(all)); } catch (e) {}
+      }
+      window.addEventListener('pagehide', () => {
+        try { const all = aeReadLive(); delete all[AE_SESSION_ID]; localStorage.setItem(AE_LIVE_KEY, JSON.stringify(all)); } catch (e) {}
+      });
+
+      // ---- 보내기 대기줄
+      let aeOutbox = (() => { try { const a = JSON.parse(localStorage.getItem(AE_LOG_OUTBOX_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } })();
+      let aeFlushing = false, aeFlushTimer = null, aeBackoffMs = 0, aeNextTryAt = 0;
+      function aeSaveOutbox() { try { localStorage.setItem(AE_LOG_OUTBOX_KEY, JSON.stringify(aeOutbox)); } catch (e) { aeOutbox = aeOutbox.slice(-50); } }
+      function aeEnqueue(table, row) {
+        aeOutbox.push({ t: table, row, at: Date.now() });
+        while (aeOutbox.length > 200) {
+          const i = aeOutbox.findIndex(x => x.t === 'crashes');
+          aeOutbox.splice(i >= 0 ? i : 0, 1); // 넘치면 오래된 자동 기록부터 버림 (신고는 지킴)
+        }
+        aeSaveOutbox();
+        if (!aeFlushTimer) aeFlushTimer = setTimeout(() => { aeFlushTimer = null; aeFlush(); }, table === 'reports' ? 50 : 3000);
+      }
+      async function aeFlush() {
+        if (aeFlushing || !aeOutbox.length || !AE_SB.client) return false;
+        if (navigator.onLine === false || Date.now() < aeNextTryAt) return false;
+        aeFlushing = true;
+        let ok = true;
+        try {
+          for (const table of ['reports', 'crashes']) {
+            const batch = aeOutbox.filter(x => x.t === table).slice(0, 20);
+            if (!batch.length) continue;
+            const { error } = await AE_SB.client.from(table).insert(batch.map(x => x.row));
+            if (error) { ok = false; break; }
+            aeOutbox = aeOutbox.filter(x => !batch.includes(x));
+            aeSaveOutbox();
+          }
+        } catch (e) { ok = false; }
+        aeFlushing = false;
+        if (ok) { aeBackoffMs = 0; aeNextTryAt = 0; if (aeOutbox.length) setTimeout(aeFlush, 500); }
+        else { aeBackoffMs = Math.min(600000, aeBackoffMs ? aeBackoffMs * 2 : 30000); aeNextTryAt = Date.now() + aeBackoffMs; }
+        return ok;
+      }
+      setInterval(aeFlush, 15000);
+      setInterval(aeBeat, 5000);
+      window.addEventListener('online', () => { aeNextTryAt = 0; aeFlush(); });
+
+      // ---- F1 신고 창
+      const AE_REPORT_CATS = ['전투', '유닛·스킬', '아이템·상점', 'UI·화면', '렉·멈춤', '저장·로그인', '건의', '기타'];
+      const AE_REPORT_KINDS = ['작동 안 함', '멈춤·튕김', '숫자가 이상함', '그래픽이 이상함', '기타'];
+      const aeReportSel = { cat: '', kind: '' };
+      let aeReportPrevSpeed = null, aeLastReportAt = 0, aeReportCount = 0;
+      function aeChip(label, on) {
+        return `<button type="button" data-v="${label}" class="px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${on ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-slate-800 text-slate-200 border-slate-600 hover:border-amber-400'}">${label}</button>`;
+      }
+      function aeRenderReportChips() {
+        const c = document.getElementById('reportCats'), k = document.getElementById('reportKinds');
+        c.innerHTML = AE_REPORT_CATS.map(x => aeChip(x, x === aeReportSel.cat)).join('');
+        k.innerHTML = AE_REPORT_KINDS.map(x => aeChip(x, x === aeReportSel.kind)).join('');
+        c.querySelectorAll('button').forEach(b => b.onclick = () => { aeReportSel.cat = b.dataset.v; aeRenderReportChips(); });
+        k.querySelectorAll('button').forEach(b => b.onclick = () => { aeReportSel.kind = aeReportSel.kind === b.dataset.v ? '' : b.dataset.v; aeRenderReportChips(); });
+      }
+      function aeReportOpen() { const m = document.getElementById('reportModal'); return m && !m.classList.contains('hidden'); }
+      function aeOpenReport() {
+        const m = document.getElementById('reportModal');
+        aeRenderReportChips();
+        document.getElementById('reportStatus').textContent = '';
+        if (aeSafe(() => phase) === 'battle' && aeSafe(() => speedMult, 0) > 0) { aeReportPrevSpeed = speedMult; speedMult = 0; } // 전투 일시정지
+        m.classList.remove('hidden'); m.classList.add('flex');
+        setTimeout(() => { const t = document.getElementById('reportMemo'); if (t) t.focus(); }, 30);
+      }
+      function aeCloseReport() {
+        const m = document.getElementById('reportModal');
+        m.classList.add('hidden'); m.classList.remove('flex');
+        if (aeReportPrevSpeed !== null) { speedMult = aeReportPrevSpeed; aeReportPrevSpeed = null; }
+      }
+      function aeTicket() {
+        const d = new Date(), p2 = n => String(n).padStart(2, '0');
+        return `${aeClientId.slice(0, 4).toUpperCase()}-${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${aeRandId(2).toUpperCase()}`;
+      }
+      async function aeSendReport() {
+        const st = document.getElementById('reportStatus');
+        const memo = (document.getElementById('reportMemo').value || '').trim();
+        if (!aeReportSel.cat) { st.textContent = '❗ "무엇이?" 를 하나 골라 주세요.'; return; }
+        if (!memo && !aeReportSel.kind) { st.textContent = '❗ "어떻게?" 를 고르거나 내용을 적어 주세요.'; return; }
+        if (Date.now() - aeLastReportAt < 15000) { st.textContent = '⏳ 방금 보냈어요. 15초 뒤에 다시 보낼 수 있어요.'; return; }
+        if (aeReportCount >= 30) { st.textContent = '⏳ 이번 접속에서 보낼 수 있는 신고 수를 넘었어요.'; return; }
+        aeLastReportAt = Date.now(); aeReportCount++;
+        const ticket = aeTicket();
+        aeEnqueue('reports', {
+          nickname: aeSafe(() => activeAccount.nickname, '') || null, client_id: aeClientId, game_version: AE_GAME_VERSION,
+          ticket, category: aeReportSel.cat, kind: aeReportSel.kind || null, memo: memo.slice(0, 2000) || null,
+          state: aeStateName().slice(0, 64), context: aeContext({ recentErrors: aeRecentErrors.slice() }), snapshot: aeSnapshot()
+        });
+        st.textContent = '📨 보내는 중...';
+        if (aeFlushTimer) { clearTimeout(aeFlushTimer); aeFlushTimer = null; }
+        aeNextTryAt = 0;
+        const ok = await aeFlush();
+        st.textContent = ok
+          ? `✅ 접수됐어요! 접수 코드: ${ticket}\n개발자가 확인하고 고칠게요. 고맙습니다.`
+          : `📨 지금은 서버에 못 보냈어요. 연결되면 자동으로 보내요.\n접수 코드: ${ticket}`;
+        document.getElementById('reportMemo').value = '';
+        aeReportSel.cat = ''; aeReportSel.kind = ''; aeRenderReportChips();
+        try { SFX.buy(); } catch (e) {}
+      }
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'F1') { e.preventDefault(); e.stopPropagation(); aeReportOpen() ? aeCloseReport() : aeOpenReport(); return; }
+        if (e.key === 'Escape' && aeReportOpen()) { e.preventDefault(); e.stopPropagation(); aeCloseReport(); }
+      }, true);
+      document.getElementById('btnReportClose').addEventListener('click', aeCloseReport);
+      document.getElementById('btnReportCancel').addEventListener('click', aeCloseReport);
+      document.getElementById('btnReportSend').addEventListener('click', aeSendReport);
+      document.getElementById('btnOpenReport').addEventListener('click', () => { closeAllQuickModals(); aeOpenReport(); });
+
+      aeCheckPrevSessions();
+      aeBeat();
+      requestAnimationFrame(aePerfTick);
+      setTimeout(aeFlush, 4000);
 
       window.onload = function () {
         dmgSkinBouncy = meta.dmgSkinBouncy !== false;
