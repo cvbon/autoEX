@@ -1,3 +1,3 @@
 # AGENTS
 
-Codex·Gemini 등 다른 AI 도 `CLAUDE.md` 규칙을 그대로 따른다. 시작은 `README.md` → `CLAUDE.md` → `docs/인수인계.md`.
+모든 AI(Gemini·Codex·Claude 등)는 `GEMINI.md` 를 먼저 읽고 그 규칙을 따른다. 작업 규칙 요약은 `CLAUDE.md`.

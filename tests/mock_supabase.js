@@ -10,6 +10,9 @@ const tokens = {};     // access token -> user id
 const profiles = {};   // id -> {nickname, is_dev}
 const saves = {};      // id -> {data, updated_at}
 const log = [];
+const logs = { crashes: [], reports: [] };
+const ALLOWED = { crashes: ['client_id','session_id','game_version','code','message','repeat_count','context'], reports: ['nickname','client_id','game_version','ticket','category','kind','memo','state','context','snapshot'] };
+let failLogs = false;
 
 const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 function makeSession(u) {
@@ -33,6 +36,8 @@ http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204);
   if (p === '/' || p === '/index.html') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(HTML)); }
   if (p === '/__state') return send(res, 200, { users: Object.keys(users).length, profiles, saves: Object.fromEntries(Object.entries(saves).map(([k, v]) => [k, { meta: v.data && v.data.meta && { crystals: v.data.meta.crystals, bestFloor: v.data.meta.bestFloor }, hasRun: !!(v.data && v.data.run), bytes: JSON.stringify(v.data).length }])), log });
+  if (p === '/__logs') return send(res, 200, logs);
+  if (p === '/__faillogs') { failLogs = u.searchParams.get('v') === '1'; return send(res, 200, { failLogs }); }
   if (p === '/__setdev') { const id = u.searchParams.get('id'); profiles[id].is_dev = true; return send(res, 200, { ok: true }); }
   if (p === '/__setcrystals') { const id = u.searchParams.get('id'); saves[id].data.meta.crystals = Number(u.searchParams.get('v')); saves[id].data.ts = Date.now() + 100000; return send(res, 200, { ok: true }); }
 
@@ -70,6 +75,14 @@ http.createServer(async (req, res) => {
       if (id && table === 'saves' && saves[id]) rows = [{ data: saves[id].data, updated_at: saves[id].updated_at }];
       if (one) return rows.length ? send(res, 200, rows[0]) : send(res, 406, { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned', details: 'The result contains 0 rows' });
       return send(res, 200, rows);
+    }
+    if (req.method === 'POST' && (table === 'crashes' || table === 'reports')) {
+      const b = await body(req); const rows = Array.isArray(b) ? b : [b];
+      if (failLogs) return send(res, 503, { message: 'temporarily down' });
+      for (const r of rows) { const bad = Object.keys(r).filter(k => !ALLOWED[table].includes(k)); if (bad.length) return send(res, 401, { code: '42501', message: 'permission denied for column ' + bad[0] }); }
+      rows.forEach(r => logs[table].push({ ...r, user_id: id, created_at: new Date().toISOString() }));
+      log.push('INSERT ' + table + ' x' + rows.length);
+      return send(res, 201);
     }
     if (req.method === 'POST' && table === 'saves') {
       const b = await body(req); const row = Array.isArray(b) ? b[0] : b;
