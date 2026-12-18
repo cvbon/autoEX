@@ -2,13 +2,14 @@
 
 ## 시작할 때
 1. `git pull` 로 최신 받기
-2. `docs/인수인계.md` → `docs/계획.md` 맨 위 순서로 읽기
+2. `GEMINI.md` → `docs/인수인계.md` → `docs/문제점_개선계획.md` 순서로 읽기
 3. 남(다른 사람·다른 계정)이 한 최근 커밋은 `git log --oneline -15` 로 확인
 
 ## 작업할 때
-- `main` 에 바로 올리지 않는다. 가지(branch) → PR → 확인 후 합치기
-  - 가지 이름: `이름/작업` 예) `cvbon/f1-report`, `friend/balance-boss`
+- 작은 수정은 `main` 에 바로 올려도 된다(사람 2명·Gemini·Claude 모두 같은 권한, 12-18 사용자 결정).
+- 큰 수정(전투·저장·로그인 구조)은 가지(branch) → PR → 합치기. 가지 이름: `이름/작업` 예) `cvbon/f1-report`
 - 같은 파일(`public/index.html`)을 둘이 동시에 크게 고치면 충돌남 → 시작 전에 `docs/계획.md` "진행 중" 칸에 이름 적기
+- 규칙·코드 지도 상세는 `GEMINI.md` (모든 AI 공통)
 - 추측으로 고치지 않는다. 의도가 불분명하면 `docs/계획.md` "확인 필요" 칸에 적고 물어본다
 - 키·비밀번호: Publishable key 외에는 저장소에 넣지 않는다
 
